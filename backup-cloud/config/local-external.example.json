@@ -1,0 +1,13 @@
+{
+  "schema_version": 1,
+  "job_id": "local-external",
+  "mode": "raw",
+  "source": "~/.gdrive",
+  "source_job_id": "gdrive-local",
+  "destination": "/media/USER/EXTERNAL/backup-cloud/gdrive",
+  "destination_mount": "/media/USER/EXTERNAL",
+  "destination_policy": "mirror",
+  "min_free_bytes": 1073741824,
+  "verify": {"mode": "metadata"},
+  "notifications": {"success": false}
+}

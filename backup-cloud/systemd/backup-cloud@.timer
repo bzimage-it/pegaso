@@ -1,0 +1,11 @@
+[Unit]
+Description=Daily backup-cloud versioned job %i
+
+[Timer]
+OnCalendar=daily
+Persistent=true
+RandomizedDelaySec=15m
+Unit=backup-cloud@%i.service
+
+[Install]
+WantedBy=timers.target

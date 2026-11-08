@@ -1,0 +1,32 @@
+{
+  "schema_version": 1,
+  "job_id": "gdrive-local",
+  "mode": "versioned",
+  "source": "gdrive:",
+  "destination": "~/.gdrive",
+  "retention_days": 90,
+  "bootstrap_requires_approval": true,
+  "history_window_runs": 30,
+  "export_formats": [
+    "docx",
+    "xlsx",
+    "pptx",
+    "svg"
+  ],
+  "min_free_bytes": 1073741824,
+  "thresholds": {
+    "deleted_files_pct_block": 5,
+    "deleted_files_absolute_block": 100,
+    "total_bytes_reduction_pct_block": 10,
+    "modified_files_pct_warn": 20,
+    "protected_directories": []
+  },
+  "verify": {
+    "mode": "metadata"
+  },
+  "notifications": {
+    "success": false
+  },
+  "drive_name_policy": "id",
+  "exclude_drive_ids": []
+}

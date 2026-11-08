@@ -1,0 +1,12 @@
+[Unit]
+Description=backup-cloud versioned job %i
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+Type=oneshot
+UMask=0077
+ExecStart=%h/git/pegaso/backup-cloud/backup-cloud --config %h/.config/backup-cloud/%i.json run
+SuccessExitStatus=10
+NoNewPrivileges=true
+PrivateTmp=true

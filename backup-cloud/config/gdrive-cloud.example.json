@@ -1,0 +1,22 @@
+{
+  "schema_version": 1,
+  "job_id": "gdrive-cloud",
+  "mode": "versioned",
+  "source": "gdrive:",
+  "destination": "cloud_backup:backups/gdrive",
+  "retention_days": 90,
+  "bootstrap_requires_approval": true,
+  "export_formats": [
+    "docx",
+    "xlsx",
+    "pptx",
+    "svg"
+  ],
+  "verify": {
+    "mode": "download"
+  },
+  "notifications": {
+    "success": false
+  },
+  "drive_name_policy": "id"
+}

@@ -1,0 +1,8 @@
+__pycache__/
+*.py[cod]
+config/*.json
+!config/*.example.json
+config/*~
+/*.out
+/*.out.json
+/codex-lastsession.sh
