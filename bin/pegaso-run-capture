@@ -23,6 +23,7 @@ pegaso-run-capture - run a command and save its stdout and stderr to files
 
 USAGE
     pegaso-run-capture [-1|-2|-3] [-n|-no|-ne] [-q|-qo|-qe]
+                       [-a|-al|-ao|-ae|-am] [-k|-kl|-ko|-ke|-km]
                        [-s|-v|-vv] [-m FILE] [-o TEMPLATE]
                        [--fifo-timeout SEC] [--] COMMAND [ARG...]
     pegaso-run-capture -h | --help
@@ -89,9 +90,9 @@ OPTIONS
         Time tags can be used in the directory too (logs/%Y/%m/...); %p and
         %g only in the file name.
         If more than one file is produced and TEMPLATE has no %t, ".%t" is
-        appended; with a single file nothing is appended. Existing files
-        with the same name are overwritten, unless they are not regular
-        files: FIFOs and devices are written into (see PROCESSING THE OUTPUT).
+        appended; with a single file nothing is appended. Existing regular
+        files with the same name are overwritten, unless -a or -k; FIFOs
+        and devices are written into (see PROCESSING THE OUTPUT).
         Default: ./%n.%p
 
     --fifo-timeout SEC
@@ -124,12 +125,27 @@ OPTIONS
     When more than one of -s, -v, -vv is given, the last one counts.
 
     -m, --messages FILE
-        Append the messages of pegaso-run-capture itself to FILE instead of
-        writing them on stderr, each with date and time. Our stderr then
-        carries only COMMAND's stderr. Which messages still depends on
-        -s, -v, -vv: e.g. -m runs.txt -v keeps in runs.txt a line per
-        start and per end, with PID, exit status, duration and files of
-        every run.
+        Write the messages of pegaso-run-capture itself to FILE instead of
+        stderr, each with date and time. Our stderr then carries only
+        COMMAND's stderr. Which messages still depends on -s, -v, -vv. FILE
+        is overwritten like the other files: with -am (or -a) it is
+        appended to, so that e.g. -m runs.txt -am -v keeps in runs.txt a
+        line per start and per end, with PID, exit status, duration and
+        files of every run.
+
+    Existing regular files: by default they are overwritten, as with >.
+    -a, --append
+        Append to them, as with >>: the log gets one block per run (header,
+        lines, END line), .out and .err the output of each run one after
+        the other, with no separator.
+    -k, --keep
+        Never overwrite: if one of them exists, exit 2 and do not run
+        COMMAND. The check is atomic: of two runs started together, only
+        one gets the name.
+    -al -ao -ae -am, -kl -ko -ke -km
+        The same, for one file only: l the log (-1), o the .out, e the
+        .err (-2), m the messages file (-m). They can be combined, e.g.
+        -al -ko -ke; -a and -k on the same file are an error.
 
     -h, --help
         Show this help.
@@ -179,7 +195,8 @@ COMBINING OPTIONS
             the log as with -n. With -o ~/log/%n-%T, one small log per
             run: a history of runs and exit statuses. The exit status is
             still returned
-        pegaso-run-capture -q -v -m runs.txt bash -c 'echo out; echo err >&2'
+        pegaso-run-capture -q -v -am -m runs.txt \
+                           bash -c 'echo out; echo err >&2'
             shows nothing; log with both lines; runs.txt gets, for each
             run, date and time with PID and command, exit status and
             duration, file list
@@ -259,11 +276,38 @@ log_level notif
 say() { local level=$1; shift; log "$level" "$PROG: $*"; }
 die() { say error "$*"; exit 2; }
 
+# synopsis: first line and USAGE of the help, and how to get the rest.
+synopsis() {
+    {
+        usage | sed -n '1,2p; /^USAGE/,/^$/p'
+        echo "Use -h or --help for the full help."
+    } >&2
+}
+
+# No arguments at all: just the syntax.
+if [[ $# -eq 0 ]]; then
+    synopsis
+    exit 2
+fi
+
 # ---------------------------------------------------------------- options
 
 MODE_LOG=0 MODE_RAW=0 NULL_OUT=0 NULL_ERR=0 QUIET_OUT=0 QUIET_ERR=0
 LOG_LEVEL=notif
 MESSAGES=''
+# What to do with an existing regular file, per type (log out err msg):
+# overwrite (default), append (-a*), keep it and refuse to run (-k*).
+declare -A EXISTING=([log]=overwrite [out]=overwrite [err]=overwrite [msg]=overwrite)
+# on_existing ACTION TYPE...: set ACTION for TYPEs; -a and -k on the same
+# type are an error.
+on_existing() {
+    local action=$1 t; shift
+    for t in "$@"; do
+        [[ ${EXISTING[$t]} != overwrite && ${EXISTING[$t]} != "$action" ]] \
+            && die "append and keep both given for the $t file"
+        EXISTING[$t]=$action
+    done
+}
 TEMPLATE='./%n.%p'
 FIFO_TIMEOUT=30
 
@@ -278,6 +322,16 @@ while [[ $# -gt 0 ]]; do
         -qe|--quiet-err) QUIET_ERR=1 ;;
         -qo|--quiet-out) QUIET_OUT=1 ;;
         -q|--quiet) QUIET_OUT=1 QUIET_ERR=1 ;;
+        -a|--append) on_existing append log out err msg ;;
+        -al) on_existing append log ;;
+        -ao) on_existing append out ;;
+        -ae) on_existing append err ;;
+        -am) on_existing append msg ;;
+        -k|--keep) on_existing keep log out err msg ;;
+        -kl) on_existing keep log ;;
+        -ko) on_existing keep out ;;
+        -ke) on_existing keep err ;;
+        -km) on_existing keep msg ;;
         -s|--silent) LOG_LEVEL=error ;;
         -v|--verbose) LOG_LEVEL=info ;;
         -vv) LOG_LEVEL=debug ;;
@@ -307,12 +361,22 @@ while [[ $# -gt 0 ]]; do
     shift
 done
 
-[[ $# -ge 1 ]] || die "no command given (see --help)"
+if [[ $# -eq 0 ]]; then
+    say error "no command given"
+    synopsis
+    exit 2
+fi
 
 # Messages of the script: to stderr, or appended to FILE with -m (with date
 # and time, no colors). MSG_FD is passed to the launched process too.
 if [[ -n $MESSAGES ]]; then
-    { exec {MSG_FD}>>"$MESSAGES"; } 2>/dev/null || die "cannot write messages to $MESSAGES"
+    case ${EXISTING[msg]} in
+        append) { exec {MSG_FD}>>"$MESSAGES"; } 2>/dev/null ;;
+        keep)
+            [[ -f $MESSAGES ]] && die "$MESSAGES exists (-k, -km): nothing run"
+            { set -C; exec {MSG_FD}>"$MESSAGES"; set +C; } 2>/dev/null ;;
+        *) { exec {MSG_FD}>"$MESSAGES"; } 2>/dev/null ;;
+    esac || die "cannot write messages to $MESSAGES"
     log_color_mode=N
     log_timestamp_format='%F %T'
 else
@@ -322,6 +386,7 @@ log_set_fd "$MSG_FD"
 log_level "$LOG_LEVEL"
 say debug "invocation: $(shell_quote "$0" "${ORIG_ARGS[@]}")"
 say debug "PEGASO_ROOT=$PEGASO_ROOT, messages to ${MESSAGES:-stderr}"
+say debug "existing files: log ${EXISTING[log]}, out ${EXISTING[out]}, err ${EXISTING[err]}, messages ${EXISTING[msg]}"
 (( MODE_LOG || MODE_RAW )) || MODE_LOG=1
 
 # Files to produce.
@@ -424,6 +489,8 @@ ERR_MSG=$(mkdir -p -- "$DIR" 2>&1) || die "cannot create directory $DIR: ${ERR_M
 trap cleanup_temp EXIT
 wrap_mktemp || die "mktemp failed"
 INFO=$WRAP_MKTEMP
+wrap_mktemp || die "mktemp failed"
+CONCAT=$WRAP_MKTEMP   # "TMP<tab>FILE": append TMP to FILE at the end
 
 RELAYS=()      # "pid path" of every relay
 # open_direct PATH -> OPENED_FD: start a relay that opens PATH and copies
@@ -472,6 +539,16 @@ prepare() {
             printf -v "DIRECT_${type^^}" '%s' "$final"
             PREPARED_FD=$OPENED_FD
             return
+        elif [[ -f $final ]]; then
+            case ${EXISTING[$type]} in
+                keep) die "$final exists (-k, -k${type:0:1}): nothing run" ;;
+                append)
+                    say info "appending to $final"
+                    exec {PREPARED_FD}>>"$final" || die "cannot write to $final"
+                    printf -v "TMP_${type^^}" '%s' ''
+                    printf -v "DIRECT_${type^^}" '%s' "$final"
+                    return ;;
+            esac
         fi
     fi
     newtmp
@@ -573,6 +650,25 @@ trap 'INTERRUPTED=1; say info "interrupted: saving what COMMAND has written so f
     printf '%s %s\n' "$CPID" "$CPGID" >> "$INFO"
     say debug "launched process: pid $CPID, pgid $CPGID"
 
+    # check TMP TYPE: before renaming anything, refuse names that cannot
+    # be used (only when the name depends on %p, %g: otherwise done before).
+    check() {
+        [[ -n $1 ]] || return 0
+        local f
+        f=$(expand "$TEMPLATE" "$2")
+        if [[ -e $f && ! -f $f ]]; then
+            say error "$f exists and is not a regular file: to write into a FIFO the template cannot contain %p or %g"
+            exit 125
+        fi
+        if [[ -f $f && ${EXISTING[$2]} == keep ]]; then
+            say error "$f exists (-k, -k${2:0:1}): nothing run"
+            exit 125
+        fi
+    }
+    (( WANT_LOG )) && check "$TMP_LOG" log
+    (( WANT_OUT )) && check "$TMP_OUT" out
+    (( WANT_ERR )) && check "$TMP_ERR" err
+
     rename() {   # TMP DIRECT TYPE
         local f
         if [[ -n $2 ]]; then
@@ -580,14 +676,28 @@ trap 'INTERRUPTED=1; say info "interrupted: saving what COMMAND has written so f
             return
         fi
         f=$(expand "$TEMPLATE" "$3")
-        [[ -f $f ]] && say info "overwriting $f"
-        if [[ -e $f && ! -f $f ]]; then
-            say error "$f exists and is not a regular file: to write into a FIFO the template cannot contain %p or %g"
-            exit 125
+        if [[ -f $f && ${EXISTING[$3]} == append ]]; then
+            # Rare (the name depends on %p, %g): the temporary file is
+            # appended to it at the end.
+            say info "appending to $f (at the end)"
+            printf '%s\t%s\n' "$1" "$f" >> "$CONCAT"
+            printf '%s\n' "$f" >> "$INFO"
+            return
         fi
-        if ! msg=$(mv -f -- "$1" "$f" 2>&1); then
-            say error "cannot create $f: ${msg##*: }"
-            exit 125
+        if [[ ${EXISTING[$3]} == keep ]]; then
+            # No-clobber rename (atomic on Linux): if it did not happen, the
+            # file appeared in the meantime.
+            msg=$(mv -n -- "$1" "$f" 2>&1)
+            if [[ -e $1 ]]; then
+                say error "$f was created meanwhile (-k, -k${3:0:1}): nothing run"
+                exit 125
+            fi
+        else
+            [[ -f $f ]] && say info "overwriting $f"
+            if ! msg=$(mv -f -- "$1" "$f" 2>&1); then
+                say error "cannot create $f: ${msg##*: }"
+                exit 125
+            fi
         fi
         say debug "renamed $1 -> $f"
         printf '%s\n' "$f" >> "$INFO"
@@ -632,7 +742,11 @@ exec {FD_OUT}>&- {FD_ERR}>&-
 
 FILES=()
 mapfile -t -s 1 FILES < "$INFO"
-(( STATUS == 125 && ${#FILES[@]} < NFILES )) && die "cannot rename the output files"
+# 125 from the launched process before COMMAND: the reason is already said.
+if (( STATUS == 125 && ${#FILES[@]} < NFILES )); then
+    say debug "output files not created: COMMAND not run"
+    exit 2
+fi
 if (( INTERRUPTED )); then
     STATUS=130
 elif (( STATUS > 128 && STATUS < 160 )); then
@@ -659,6 +773,15 @@ for r in "${RELAYS[@]}"; do
         say warn "the reader of ${r#* } ended early: what followed was not delivered to it"
     fi
 done
+
+while IFS=$'\t' read -r tmp f; do
+    if cat -- "$tmp" >> "$f"; then
+        say debug "appended $tmp to $f"
+    else
+        say error "cannot append to $f: the output is in $tmp"
+        mktemp_stack=("${mktemp_stack[@]/"$tmp"}")   # keep it
+    fi
+done < "$CONCAT"
 
 say info "$END_INFO"
 say notif "files produced: ${FILES[*]}"
