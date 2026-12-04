@@ -187,7 +187,7 @@ def generate_estratto_conto(config_file, output_file):
         'cosa': 'SALDO ATTUALE',
         'Accumulo': format_amount(saldo_iniziale),  # Saldo iniziale nella colonna Accumulo
         'Importo': 'FORMULA_IMPORTO_INIZIALE',      # Sarà sostituito con =C2
-        'Saldo': 'FORMULA_SALDO_INIZIALE'          # Sarà sostituito con =D2
+        'Saldo': 'FORMULA_SALDO_INIZIALE',          # Sarà sostituito con =D2
     })
     
     saldo_corrente = saldo_iniziale
@@ -205,7 +205,7 @@ def generate_estratto_conto(config_file, output_file):
                 'cosa': event['descrizione'],
                 'Accumulo': accumulo_val,
                 'Importo': 'FORMULA_ACCUMULO',  # Sarà sostituito con formula Excel
-                'Saldo': format_amount(saldo_corrente)
+                'Saldo': format_amount(saldo_corrente),
             })
         else:  # Spesa
             estratto.append({
@@ -213,7 +213,7 @@ def generate_estratto_conto(config_file, output_file):
                 'cosa': event['descrizione'],
                 'Accumulo': '',
                 'Importo': format_amount(event['importo']),
-                'Saldo': format_amount(saldo_corrente)
+                'Saldo': format_amount(saldo_corrente),
             })
     
     # Scrivi Excel
@@ -222,16 +222,16 @@ def generate_estratto_conto(config_file, output_file):
     ws.title = "Estratto Conto"
     
     # Scrivi header
-    headers = ['Data', 'Cosa', 'Accumulo', 'Importo', 'Saldo']
+    headers = ['Data', 'Cosa', 'Accumulo', 'Importo', 'Saldo', 'min/max']
     for col, header in enumerate(headers, 1):
         cell = ws.cell(row=1, column=col, value=header)
         # Formattazione header: grassetto, size 14
         cell.font = Font(bold=True, size=14)
         
-        # Allineamento: A,B a sinistra, C,D,E a destra
-        if col <= 2:  # Colonne A, B (Data, Cosa)
+        # Allineamento: A,B,F a sinistra; C,D,E a destra
+        if col <= 2 or col == 6:  # Data, Cosa, min/max
             cell.alignment = Alignment(horizontal='left')
-        else:  # Colonne C, D, E (Accumulo, Importo, Saldo)
+        else:  # Accumulo, Importo, Saldo
             cell.alignment = Alignment(horizontal='right')
     
     # Scrivi dati
@@ -278,6 +278,17 @@ def generate_estratto_conto(config_file, output_file):
             # Formula: saldo precedente + importo (dalla colonna D)
             formula = f"=E{row_idx-1}+IF(D{row_idx}=\"\",0,D{row_idx})"
             ws.cell(row=row_idx, column=5, value=formula)
+        
+        # min/max: dipende dai saldi in E (si aggiorna se modifichi colonna C / D)
+        if row_idx == 2:
+            ws.cell(row=row_idx, column=6, value='')
+        else:
+            mm = (
+                f'=IF(E{row_idx}="","",'
+                f'IF(E{row_idx}<MIN(E$2:E{row_idx - 1}),"NEW MIN",'
+                f'IF(E{row_idx}>MAX(E$2:E{row_idx - 1}),"NEW MAX","")))'
+            )
+            ws.cell(row=row_idx, column=6, value=mm)
     
     # Imposta larghezza colonne
     # Colonna A (Data): larghezza per date YYYY-MM-DD
@@ -295,6 +306,9 @@ def generate_estratto_conto(config_file, output_file):
     # Colonna E (Saldo): larghezza per numeri con formato italiano
     ws.column_dimensions['E'].width = 15
     
+    # Colonna F (min/max): etichette NEW MIN / NEW MAX
+    ws.column_dimensions['F'].width = 12
+    
     # Applica formato numerico con 2 decimali alle colonne numeriche
     # Formato: 0.00 per mostrare sempre 2 decimali
     numero_format = '0.00'
@@ -307,6 +321,8 @@ def generate_estratto_conto(config_file, output_file):
         ws.cell(row=row, column=4).number_format = numero_format
         # Colonna E (Saldo)
         ws.cell(row=row, column=5).number_format = numero_format
+        # Colonna F (min/max): testo, allineato a sinistra
+        ws.cell(row=row, column=6).alignment = Alignment(horizontal='left')
     
     # Applica formattazione arancione grassetto per tutta la colonna Accumulo (C)
     orange_font = Font(color="FF8C00", bold=True)  # Arancione scuro

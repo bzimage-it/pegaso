@@ -22,6 +22,8 @@ export PEGASO_ROOT="$(pwd)"
 
 PEGASO_PARENT_ROOT="$(dirname "$PEGASO_ROOT")"
 
+cd "$PEGASO_START_SCRIPT_PWD" || exit 1
+
 # Script to concatenate multiple images horizontally or vertically
 # Usage: ./pegaso-img-concat [-v|-h] [-o output.jpg] img1 img2 [img3 ...]
 # -h: horizontal mode (default)
@@ -149,11 +151,11 @@ if [ "$VERTICAL" = true ]; then
     echo ""
     
     # Build convert command with all images resized to target width
-    CONVERT_CMD="convert"
+    CONVERT_CMD=(convert)
     for img in "${IMAGES[@]}"; do
-        CONVERT_CMD="$CONVERT_CMD \( \"$img\" -resize \"${MIN_WIDTH}x\" \)"
+        CONVERT_CMD+=("(" "$img" -resize "${MIN_WIDTH}x" ")")
     done
-    CONVERT_CMD="$CONVERT_CMD -append \"$OUTPUT\""
+    CONVERT_CMD+=(-append "$OUTPUT")
 else
     # For horizontal alignment, find the minimum height
     echo "Analyzing image heights..."
@@ -169,15 +171,15 @@ else
     echo ""
     
     # Build convert command with all images resized to target height
-    CONVERT_CMD="convert"
+    CONVERT_CMD=(convert)
     for img in "${IMAGES[@]}"; do
-        CONVERT_CMD="$CONVERT_CMD \( \"$img\" -resize \"x${MIN_HEIGHT}\" \)"
+        CONVERT_CMD+=("(" "$img" -resize "x${MIN_HEIGHT}" ")")
     done
-    CONVERT_CMD="$CONVERT_CMD +append \"$OUTPUT\""
+    CONVERT_CMD+=(+append "$OUTPUT")
 fi
 
 # Execute the convert command
-eval $CONVERT_CMD
+"${CONVERT_CMD[@]}"
 
 if [ $? -eq 0 ]; then
     echo ""
