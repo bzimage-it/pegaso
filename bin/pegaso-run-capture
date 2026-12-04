@@ -1,0 +1,556 @@
+#!/usr/bin/env bash
+# pegaso-run-capture: run a command and save its stdout and stderr to files.
+
+PROG=${0##*/}
+ORIG_ARGS=("$@")
+
+# From snippets/bash/header.sh. PEGASO_ROOT is not exported: it would end up
+# in the environment of the captured command.
+PEGASO_START_SCRIPT_PWD=$(pwd)   # kept for compatibility: nothing below changes directory
+PEGASO_SOURCE=$(readlink -f -- "${BASH_SOURCE[0]}") && [[ -n $PEGASO_SOURCE ]] \
+    || { echo "$0: cannot resolve the script path (readlink -f)" >&2; exit 1; }
+PEGASO_SCRIPT_DIR=${PEGASO_SOURCE%/*}
+PEGASO_SCRIPT_FILE=${PEGASO_SOURCE##*/}
+PEGASO_ROOT=${PEGASO_SCRIPT_DIR%/*}
+PEGASO_PARENT_ROOT=${PEGASO_ROOT%/*}
+
+source "$PEGASO_ROOT/lib/bash/utils2.lib.sh" || { echo "$PROG: cannot load utils2.lib.sh" >&2; exit 2; }
+set -u
+
+usage() {
+    cat <<'EOF'
+pegaso-run-capture - run a command and save its stdout and stderr to files
+
+USAGE
+    pegaso-run-capture [-1|-2|-3] [-n|-no|-ne] [-q|-v] [-o TEMPLATE]
+                       [--fifo-timeout SEC] [--] COMMAND [ARG...]
+    pegaso-run-capture -h | --help
+
+DESCRIPTION
+    Runs COMMAND with its arguments and saves its stdout and stderr to
+    files. Unless -q, they are also copied, as written by COMMAND (no
+    timestamps or OUT/ERR labels), to the stdout and stderr of
+    pegaso-run-capture: on the terminal, or wherever they are redirected
+    (pipe, file). So, without -q, the script can replace COMMAND in a
+    pipeline. Standard input is passed through to the command. The exit
+    status is the one of COMMAND (130 if interrupted with Ctrl-C).
+
+OPTIONS
+    -1  One file (type "log") with both streams interleaved. It starts with
+        a "#" comment block saying how it was produced (command, directory,
+        user, host, PID, start time, how to read it) and ends with a
+        "# END" line (exit status, duration). Every other line is
+            YYYY-MM-DD HH:MM:SS.uuuuuu OUT|ERR <line as written by COMMAND>
+        The order between OUT and ERR lines is approximate: the two streams
+        are read by separate processes and the time is the reading time.
+        This is the default when none of -1, -2, -3 is given.
+
+    -2  Two files (types "out" and "err"), stdout and stderr exactly as
+        written, nothing added. An empty .err means nothing on stderr.
+
+    -3  Same as -1 -2: all three files.
+
+    -ne, --null-err
+        Discard stderr, as 2>/dev/null: it is neither shown nor saved. No
+        "err" file is produced and the log has no ERR lines. Unlike -q,
+        which only hides the output, the stream is lost.
+    -no, --null-out
+        The same for stdout: not shown, no "out" file, no OUT lines.
+    -n, --null
+        Both -ne and -no: nothing of COMMAND's output is kept. With -1 the
+        log still has its header and END line, a record of how and when
+        COMMAND ran, its exit status and duration. -2 -n is an error:
+        there would be nothing to save.
+
+    -o, --output TEMPLATE
+        Path of the produced file(s). It may contain a directory (created if
+        missing; default: the current one). Tags:
+            %n  name of the executed command (basename; after "sudo", the
+                command run by sudo)
+            %p  PID of the launched process
+            %g  process group ID of the launched process
+            %t  file type: log, out or err
+            %h  short host name
+            %u  user name
+            %%  a literal %
+        Launch time, with the date(1) meaning of the letter:
+            %Y  year (2026)         %H  hour (00..23)
+            %m  month (01..12)      %M  minute (00..59)
+            %d  day (01..31)        %S  second (00..60)
+            %F  date, as %Y-%m-%d   %s  seconds since the Epoch
+        and one compact form for file names, not as in date(1):
+            %T  YYYYmmdd-HHMMSS
+        %n, %t, %h, %u also exist in date(1), with other meanings; here they
+        keep the ones above.
+        Time tags can be used in the directory too (logs/%Y/%m/...); %p and
+        %g only in the file name.
+        If more than one file is produced and TEMPLATE has no %t, ".%t" is
+        appended; with a single file nothing is appended. Existing files
+        with the same name are overwritten, unless they are not regular
+        files: FIFOs and devices are written into (see PROCESSING THE OUTPUT).
+        Default: ./%n.%p
+
+    --fifo-timeout SEC
+        How long to wait for a reader to open a FIFO destination before
+        giving up (exit 2, COMMAND not started). 0 waits forever.
+        Default: 30.
+
+    -q, --quiet
+        Do not copy the streams to our stdout and stderr: COMMAND's output
+        goes only to the files, complete. Only errors of pegaso-run-capture
+        itself are printed (not the list of files). Unlike -n, nothing is
+        lost: -q only changes what is shown, -n what is kept.
+    -v, --verbose
+        Also print, on stderr, the command started with its PID, the files
+        and, at the end, exit status and duration.
+        By default only the list of produced files is printed at the end.
+
+    -h, --help
+        Show this help.
+
+    The first argument that is not an option is COMMAND: options after it
+    belong to COMMAND. Use -- if COMMAND itself starts with "-".
+
+COMBINING OPTIONS
+    The options act on three independent things, and can be combined:
+    - which files: -1 the log, -2 the raw .out and .err, -3 all of them;
+    - which streams are kept: by default both; -ne, -no, -n discard
+      stderr, stdout or both. A discarded stream is gone everywhere: not
+      shown, not in the raw file (which is not even created), not in the
+      log;
+    - what is shown: by default the kept streams, copied as written, and
+      the list of files at the end; -q only errors of pegaso-run-capture;
+      -v also the PID at start and exit status and duration at the end.
+    So -q and -n look the same on the terminal, but with -q the files have
+    the whole output, with -n they have none of it. A kept stream always
+    goes both to its destinations and, unless -q, to our stdout/stderr.
+    Destinations are normally regular files, but an existing FIFO or
+    device is written into instead (see PROCESSING THE OUTPUT): then the
+    stream goes to the FIFO's reader and is saved only if the reader saves
+    it. So, to show a stream without saving it, make its destination a
+    link to /dev/null, e.g. with -2, to keep only stderr on disk:
+        ln -s /dev/null make.out
+        pegaso-run-capture -2 -o make make all
+
+    Examples with -1, -q, -n; the command writes "out" on stdout and
+    "err" on stderr:
+        pegaso-run-capture -1 bash -c 'echo out; echo err >&2'
+            shows out and err as usual; log with both lines, timestamped
+        pegaso-run-capture -1 -q bash -c 'echo out; echo err >&2'
+            shows nothing; the log is the same as above
+        pegaso-run-capture -1 -n bash -c 'echo out; echo err >&2'
+            shows only the file list; log with header and END only:
+            when it ran, exit status, duration
+        pegaso-run-capture -1 -q -n bash -c 'echo out; echo err >&2'
+            shows nothing at all (e.g. from cron); the log as with -n.
+            With -o ~/log/%n-%T, one small log per run: a history of runs
+            and exit statuses. The exit status is still returned
+        pegaso-run-capture -1 -no bash -c 'echo out; echo err >&2'
+            out discarded; err shown and logged as an ERR line
+        pegaso-run-capture -1 -q -ne bash -c 'echo out; echo err >&2'
+            shows nothing; log with the OUT line only, err discarded
+
+PROCESSING THE OUTPUT
+    The streams pass through unchanged (without -q), so ordinary pipes and
+    redirections already work on what COMMAND writes:
+        pegaso-run-capture -2 make 2> >(grep -i error > errors.txt) | less
+
+    To process a produced file while it is written, use a FIFO as its
+    destination: create it with mkfifo at the path the template gives,
+    start the reader, then pegaso-run-capture. A destination that exists
+    and is not a regular file (FIFO, /dev/tty, ...) is opened and written
+    into directly instead of being replaced. For example, a filter on the
+    timestamped log while the raw files are saved as usual:
+        mkdir -p /tmp/rc && mkfifo /tmp/rc/make.log
+        awk '$3 == "ERR"' /tmp/rc/make.log > only-errors.txt &
+        pegaso-run-capture -3 -o '/tmp/rc/%n.%t' make all
+    -> make.log goes to awk; make.out and make.err are regular files.
+
+    Rules and caveats:
+    - The name must be known before launch: no %p, %g in the template.
+      A FIFO met at a name with %p or %g is refused, never replaced.
+    - Opening a FIFO waits for its reader: start the reader first. If
+      none comes within --fifo-timeout seconds, nothing is run.
+    - A slow reader slows COMMAND down: once the pipe buffer is full,
+      COMMAND waits for it.
+    - If a reader ends early, it just stops receiving data: COMMAND, the
+      other files and the copy on our stdout/stderr go on, and a warning
+      is printed at the end. Likewise "pegaso-run-capture CMD | head"
+      does not stop CMD when head exits: the files still get the whole
+      output.
+    - A FIFO is used once: each run needs its reader started again.
+
+EXAMPLES
+    pegaso-run-capture make all
+        -> ./make.12345
+    pegaso-run-capture -2 -o logs/%n-%T rsync -a src/ dst/
+        -> logs/rsync-20261204-101500.out, logs/rsync-20261204-101500.err
+    pegaso-run-capture -o logs/%Y/%m/%n-%d_%H%M rsync -a src/ dst/
+        -> logs/2026/12/rsync-04_1015 (directories made as needed)
+    pegaso-run-capture -2 -ne find / -name '*.conf'
+        -> ./find.12345 (stdout only, errors discarded)
+    pegaso-run-capture -3 -o '%n.%p.%t' sudo apt upgrade
+        -> ./apt.12345.log, ./apt.12345.out, ./apt.12345.err
+    pegaso-run-capture ./run-tests.sh | grep -c PASS
+        -> ./run-tests.sh.12345 (complete log), while grep counts the
+           PASS lines on the stdout that passes through
+    mkfifo dump.out
+    gzip < dump.out > dump.out.gz &
+    pegaso-run-capture -2 -o dump pg_dump mydb
+        -> dump.out.gz (stdout compressed on the fly through the FIFO),
+           dump.err (regular file)
+
+NOTES
+    Output is line buffered with stdbuf (inserted after sudo, which would
+    drop it), so programs using stdio do not hold output back. The PID is
+    the one of the process started by this script: with sudo it is the
+    PID of sudo. Needs bash 5 (EPOCHREALTIME) and coreutils, Linux.
+EOF
+}
+
+# Messages: on stderr, no timestamp nor source position, colors on a terminal.
+log_set_fd 2
+log_timestamp_format=
+log_source_format=
+[[ -t 2 ]] || log_color_mode=N
+log_level notif
+
+die() { log error "$PROG: $*"; exit 2; }
+
+# ---------------------------------------------------------------- options
+
+MODE_LOG=0 MODE_RAW=0 NULL_OUT=0 NULL_ERR=0 QUIET=0 VERBOSE=0
+TEMPLATE='./%n.%p'
+FIFO_TIMEOUT=30
+
+while [[ $# -gt 0 ]]; do
+    case $1 in
+        -1) MODE_LOG=1 ;;
+        -2) MODE_RAW=1 ;;
+        -3) MODE_LOG=1 MODE_RAW=1 ;;
+        -ne|--null-err) NULL_ERR=1 ;;
+        -no|--null-out) NULL_OUT=1 ;;
+        -n|--null) NULL_OUT=1 NULL_ERR=1 ;;
+        -q|--quiet) QUIET=1 ;;
+        --fifo-timeout)
+            [[ $# -ge 2 && $2 =~ ^[0-9]+$ ]] || die "$1 needs a number of seconds"
+            FIFO_TIMEOUT=$2
+            shift ;;
+        -v|--verbose) VERBOSE=1 ;;
+        -o|--output)
+            [[ $# -ge 2 && -n $2 ]] || die "$1 needs a TEMPLATE"
+            TEMPLATE=$2
+            shift ;;
+        --output=*)
+            TEMPLATE=${1#--output=}
+            [[ -n $TEMPLATE ]] || die "--output needs a TEMPLATE" ;;
+        -h|--help) usage; exit 0 ;;
+        --) shift; break ;;
+        -*) die "unknown option: $1 (see --help)" ;;
+        *) break ;;
+    esac
+    shift
+done
+
+[[ $# -ge 1 ]] || die "no command given (see --help)"
+(( QUIET && VERBOSE )) && die "-q and -v are alternative"
+(( QUIET )) && log_level error
+(( VERBOSE )) && log_level info
+(( MODE_LOG || MODE_RAW )) || MODE_LOG=1
+
+# Files to produce.
+WANT_LOG=$MODE_LOG
+WANT_OUT=$(( MODE_RAW && ! NULL_OUT ))
+WANT_ERR=$(( MODE_RAW && ! NULL_ERR ))
+NFILES=$(( WANT_LOG + WANT_OUT + WANT_ERR ))
+(( NFILES > 0 )) || die "nothing to save: -2 with both streams discarded"
+if (( NFILES > 1 )) && [[ $TEMPLATE != *%t* ]]; then
+    TEMPLATE+='.%t'
+fi
+
+# ---------------------------------------------------------------- template
+
+# Values of the tags known before launch.
+if [[ $1 == sudo && $# -ge 2 && $2 != -* ]]; then
+    NAME=${2##*/}
+else
+    NAME=${1##*/}
+fi
+LAUNCH_TS=${EPOCHREALTIME/,/.}
+# Time tags, all from the launch time.
+printf -v TIME_TAGS '%(%Y %m %d %H %M %S %F %Y%m%d-%H%M%S)T' "${LAUNCH_TS%.*}"
+read -r T_Y T_m T_d T_H T_M T_S T_F TS <<< "$TIME_TAGS"
+T_s=${LAUNCH_TS%.*}
+HOST=$(hostname -s 2>/dev/null || hostname)
+USERNAME=$(id -un)
+CPID='' CPGID=''
+
+# expand TEMPLATE TYPE: print TEMPLATE with its tags replaced.
+expand() {
+    local rest=$1 out='' c
+    while [[ $rest == *%* ]]; do
+        out+=${rest%%\%*}
+        rest=${rest#*%}
+        c=${rest:0:1}
+        rest=${rest:1}
+        case $c in
+            n) out+=$NAME ;;
+            p) out+=$CPID ;;
+            g) out+=$CPGID ;;
+            T) out+=$TS ;;
+            Y) out+=$T_Y ;;
+            m) out+=$T_m ;;
+            d) out+=$T_d ;;
+            H) out+=$T_H ;;
+            M) out+=$T_M ;;
+            S) out+=$T_S ;;
+            F) out+=$T_F ;;
+            s) out+=$T_s ;;
+            t) out+=$2 ;;
+            h) out+=$HOST ;;
+            u) out+=$USERNAME ;;
+            %) out+=% ;;
+            '') die "template ends with a lone %: $TEMPLATE" ;;
+            *) die "unknown tag %$c in template: $TEMPLATE" ;;
+        esac
+    done
+    printf '%s' "$out$rest"
+}
+
+if [[ $TEMPLATE == */* ]]; then
+    DIR_TEMPLATE=${TEMPLATE%/*}
+    [[ -n $DIR_TEMPLATE ]] || DIR_TEMPLATE=/
+else
+    DIR_TEMPLATE=.
+fi
+case $DIR_TEMPLATE in
+    *%p*|*%g*) die "%p and %g are not allowed in the directory: $TEMPLATE" ;;
+esac
+[[ -n ${TEMPLATE##*/} ]] || die "template has no file name: $TEMPLATE"
+expand "$TEMPLATE" x >/dev/null || exit 2   # fails early on unknown tags
+DIR=$(expand "$DIR_TEMPLATE" x)
+mkdir -p -- "$DIR" || die "cannot create directory $DIR"
+
+# Regular files: the PID is known only once the command starts, so they are
+# created under temporary names in their final directory, opened here and
+# renamed by the launched process itself just before it runs COMMAND.
+# Whatever is still there at exit (temporary names, not renamed) is removed.
+#
+# Destinations that already exist and are not regular files (a FIFO made with
+# mkfifo, /dev/tty, ...) are written directly, through a relay process that
+# opens them: opening a FIFO waits for its reader, the relay lets us wait
+# with a timeout. Their name must be known in advance: no %p, %g.
+trap cleanup_temp EXIT
+wrap_mktemp || die "mktemp failed"
+INFO=$WRAP_MKTEMP
+
+RELAYS=()      # "pid path" of every relay
+# open_direct PATH -> OPENED_FD: start a relay that opens PATH and copies
+# into it what we write on OPENED_FD; wait at most FIFO_TIMEOUT seconds
+# (0: forever) for the open to succeed.
+open_direct() {
+    local path=$1 ready pid waited=0
+    wrap_mktemp || die "mktemp failed"
+    ready=$WRAP_MKTEMP
+    exec {OPENED_FD}> >(
+        trap '' INT
+        exec 3>>"$path" || exit 1
+        echo ok > "$ready"
+        exec cat >&3
+    )
+    pid=$!
+    log info "$PROG: waiting for a reader on $path"
+    until [[ -s $ready ]]; do
+        kill -0 "$pid" 2>/dev/null || die "cannot open $path"
+        if (( FIFO_TIMEOUT > 0 && waited >= FIFO_TIMEOUT * 10 )); then
+            kill "$pid" 2>/dev/null
+            die "no reader on $path after $FIFO_TIMEOUT s (start the reader first, or see --fifo-timeout)"
+        fi
+        sleep 0.1
+        (( waited++ ))
+    done
+    RELAYS+=("$pid $path")
+}
+
+# prepare TYPE -> fd of the destination of TYPE; TMP_<TYPE> is set when it is
+# a temporary regular file to rename later.
+TEMPLATE_HAS_PID=0
+[[ $TEMPLATE == *%p* || $TEMPLATE == *%g* ]] && TEMPLATE_HAS_PID=1
+prepare() {
+    local type=$1 final
+    if (( ! TEMPLATE_HAS_PID )); then
+        final=$(expand "$TEMPLATE" "$type")
+        if [[ -d $final ]]; then
+            die "$final is a directory"
+        elif [[ -e $final && ! -f $final ]]; then
+            open_direct "$final"
+            printf -v "TMP_${type^^}" '%s' ''
+            printf -v "DIRECT_${type^^}" '%s' "$final"
+            PREPARED_FD=$OPENED_FD
+            return
+        fi
+    fi
+    newtmp
+    printf -v "TMP_${type^^}" '%s' "$WRAP_MKTEMP"
+    exec {PREPARED_FD}>>"$WRAP_MKTEMP"
+}
+
+# mktemp creates files with mode 600: give them the usual umask permissions.
+FILE_MODE=$(printf '%o' $(( 0666 & ~8#$(umask) )))
+newtmp() {   # -> WRAP_MKTEMP
+    wrap_mktemp -- "$DIR/.$PROG.XXXXXX" || die "cannot create files in $DIR"
+    chmod "$FILE_MODE" -- "$WRAP_MKTEMP"
+}
+TMP_LOG='' TMP_OUT='' TMP_ERR='' DIRECT_LOG='' DIRECT_OUT='' DIRECT_ERR=''
+LOG_FD='' RAWOUT_FD='' RAWERR_FD=''
+if (( WANT_LOG )); then prepare log; LOG_FD=$PREPARED_FD; fi
+if (( WANT_OUT )); then prepare out; RAWOUT_FD=$PREPARED_FD; fi
+if (( WANT_ERR )); then prepare err; RAWERR_FD=$PREPARED_FD; fi
+
+# ---------------------------------------------------------------- writers
+
+# tag LABEL: prefix every input line with the time and LABEL.
+tag() {
+    local line t
+    while IFS= read -r line || [[ -n $line ]]; do
+        t=${EPOCHREALTIME/,/.}
+        printf '%(%F %T)T.%s %s %s\n' "${t%.*}" "${t#*.}" "$1" "$line"
+    done
+}
+
+# writer LABEL RAW_FD TERM_FD: read a stream, copy it to the raw file
+# (if RAW_FD), to the log with tags (if -1) and to TERM_FD (unless -q).
+# Ctrl-C is ignored here so the tail of the output is still saved. If one
+# output is a pipe whose reader has gone away (a FIFO reader that ended, the
+# terminal side of "| head"), tee goes on with the others.
+writer() {
+    local label=$1 raw_fd=$2 term_fd=$3 files=()
+    trap '' INT
+    [[ -n $raw_fd ]] && files+=("/dev/fd/$raw_fd")
+    (( QUIET )) && term_fd=$NULL_FD
+    if (( WANT_LOG )); then
+        tee --output-error=warn-nopipe -a -- "${files[@]}" >(tag "$label" >&"$LOG_FD") >&"$term_fd"
+        wait $!
+    else
+        tee --output-error=warn-nopipe -a -- "${files[@]}" >&"$term_fd"
+    fi
+}
+
+# A discarded stream goes straight to /dev/null, with no writer.
+exec {NULL_FD}>/dev/null {TERM_ERR}>&2
+WRITERS=()
+if (( NULL_OUT )); then
+    exec {FD_OUT}>/dev/null
+else
+    exec {FD_OUT}> >(writer OUT "$RAWOUT_FD" 1)
+    WRITERS+=($!)
+fi
+if (( NULL_ERR )); then
+    exec {FD_ERR}>/dev/null
+else
+    exec {FD_ERR}> >(exec {FD_OUT}>&-; writer ERR "$RAWERR_FD" "$TERM_ERR")
+    WRITERS+=($!)
+fi
+
+# ---------------------------------------------------------------- launch
+
+# Line buffering for the command; after sudo, because sudo drops LD_PRELOAD.
+COMMAND=("$@")
+if command -v stdbuf >/dev/null 2>&1; then
+    if [[ $1 == sudo && $# -ge 2 && $2 != -* ]]; then
+        COMMAND=(sudo stdbuf -oL -eL "${COMMAND[@]:1}")
+    elif [[ $1 != sudo ]]; then
+        COMMAND=(stdbuf -oL -eL "${COMMAND[@]}")
+    fi
+fi
+
+INTERRUPTED=0
+trap 'INTERRUPTED=1' INT
+
+# Runs in the launched process: it learns its PID, renames the files, writes
+# the log header and then becomes COMMAND (same PID, through exec). Its
+# messages go to the real stderr, not to the captured one.
+(
+    trap - INT EXIT
+    log_set_fd "$TERM_ERR"
+    CPID=$BASHPID
+    stat=$(< "/proc/$CPID/stat") && stat=${stat##*) } && read -r _ _ CPGID _ <<< "$stat" \
+        || CPGID=$(ps -o pgid= -p "$CPID" | tr -d ' ')
+    printf '%s %s\n' "$CPID" "$CPGID" >> "$INFO"
+
+    rename() {   # TMP DIRECT TYPE
+        local f
+        if [[ -n $2 ]]; then
+            printf '%s\n' "$2" >> "$INFO"
+            return
+        fi
+        f=$(expand "$TEMPLATE" "$3")
+        if [[ -e $f && ! -f $f ]]; then
+            log error "$PROG: $f exists and is not a regular file: to write into a FIFO the template cannot contain %p or %g"
+            exit 125
+        fi
+        mv -f -- "$1" "$f" || exit 125
+        printf '%s\n' "$f" >> "$INFO"
+    }
+    (( WANT_LOG )) && rename "$TMP_LOG" "$DIRECT_LOG" log
+    (( WANT_OUT )) && rename "$TMP_OUT" "$DIRECT_OUT" out
+    (( WANT_ERR )) && rename "$TMP_ERR" "$DIRECT_ERR" err
+
+    if (( WANT_LOG )); then
+        srcs='OUT (stdout) or ERR (stderr)'
+        (( NULL_ERR )) && srcs='OUT (stdout; stderr discarded)'
+        (( NULL_OUT )) && srcs='ERR (stderr; stdout discarded)'
+        (( NULL_OUT && NULL_ERR )) && srcs='none (stdout and stderr discarded)'
+        ( # a subshell: if the reader of a FIFO is gone, only it gets SIGPIPE
+            echo "# Produced by $PROG, which runs a command and captures stdout and stderr."
+            echo "# invocation: $(shell_quote "$0" "${ORIG_ARGS[@]}")"
+            echo "# command:    $(shell_quote "$@")"
+            echo "# directory:  $PWD"
+            echo "# user@host:  $USERNAME@$HOST"
+            echo "# pid/pgid:   $CPID/$CPGID"
+            printf '# start:      %(%F %T)T.%s\n' "${LAUNCH_TS%.*}" "${LAUNCH_TS#*.}"
+            echo "# format:     YYYY-MM-DD HH:MM:SS.uuuuuu SRC TEXT, SRC = $srcs,"
+            echo "#             TEXT = the line as written by the command. Time is when the line was"
+            echo "#             read: the OUT/ERR order is approximate. Last line: \"# END\" with exit"
+            echo "#             status and duration (missing if $PROG was killed)."
+        ) >&"$LOG_FD"
+    fi
+    log info "$PROG: started pid $CPID: $(shell_quote "$@")"
+
+    # COMMAND gets only stdin, stdout and stderr.
+    for fd in "$LOG_FD" "$RAWOUT_FD" "$RAWERR_FD" "$FD_OUT" "$FD_ERR" "$TERM_ERR" "$NULL_FD"; do
+        [[ -n $fd ]] && exec {fd}>&-
+    done
+    exec "${COMMAND[@]}"
+) >&"$FD_OUT" 2>&"$FD_ERR"
+STATUS=$?
+
+exec {FD_OUT}>&- {FD_ERR}>&-
+(( ${#WRITERS[@]} )) && wait "${WRITERS[@]}"
+
+FILES=()
+mapfile -t -s 1 FILES < "$INFO"
+(( STATUS == 125 && ${#FILES[@]} < NFILES )) && die "cannot rename the output files"
+(( INTERRUPTED )) && STATUS=130
+
+END=${EPOCHREALTIME/,/.}
+s=${LAUNCH_TS%.*} us=${LAUNCH_TS#*.} e=${END%.*} eu=${END#*.}
+d=$(( (e - s) * 1000000 + 10#$eu - 10#$us ))
+printf -v DURATION '%d.%03d' $(( d / 1000000 )) $(( d % 1000000 / 1000 ))
+END_INFO="exit $STATUS$( (( INTERRUPTED )) && echo ' (interrupted)'), duration $DURATION s"
+
+# In a subshell: if the log is a FIFO whose reader is gone, only it gets SIGPIPE.
+(( WANT_LOG )) && ( echo "# END $END_INFO" >&"$LOG_FD" ) 2>/dev/null
+
+# Close our side of the relays and wait until they have delivered everything.
+for fd in "$LOG_FD" "$RAWOUT_FD" "$RAWERR_FD"; do
+    [[ -n $fd ]] && exec {fd}>&-
+done
+for r in "${RELAYS[@]}"; do
+    wait "${r%% *}" || log warn "$PROG: the reader of ${r#* } ended early: what followed was not delivered to it"
+done
+
+log info "$PROG: $END_INFO"
+log notif "$PROG: files produced: ${FILES[*]}"
+
+exit "$STATUS"

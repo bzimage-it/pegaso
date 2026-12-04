@@ -71,7 +71,7 @@ function log() {
 	echo -n "${log_n2strpad[$n_level]}|" >&$fd1
     fi
     if [ -n "${log_source_format}" ]; then
-	local k="${BASH_SOURCE[1]}"
+	local k="${BASH_SOURCE[1]:-main}"
 	local short=
 	if [ ! -v "log_source_short_info[$k]" ]; then
 	    short="$(basename "$k")"
@@ -81,7 +81,7 @@ function log() {
 	fi
 	local sinfo=${log_source_format/"%S"/"$short"}
 	sinfo=${sinfo/"%L"/"${BASH_LINENO[0]}"}
-	sinfo=${sinfo/"%F"/"${FUNCNAME[1]}"}
+	sinfo=${sinfo/"%F"/"${FUNCNAME[1]:-main}"}
 	echo -n "$sinfo|" >&$fd1  # $short:${BASH_LINENO[0]} ${FUNCNAME[1]}|"
     fi
     echo "$@" >&$fd1 
@@ -184,7 +184,7 @@ declare mktemp_stack=()
 # DO NOT USE THIS FUNCTION AS SUBSHELL LIKE $(wrap_mktemp) !!
 WRAP_MKTEMP=
 function wrap_mktemp() {
-    WRAP_MKTEMP=$(mktemp $*)
+    WRAP_MKTEMP=$(mktemp "$@") || return
     mktemp_stack+=("$WRAP_MKTEMP")
     # echo "${mktemp_stack[@]}"
     log debug wrap_mktemp "$@" "-> $WRAP_MKTEMP"
@@ -196,6 +196,24 @@ function cleanup_temp() {
     done
     mktemp_stack=()
 }
+################# REQUIRED COMMANDS #####################
+function require_command() { # <cmd1> [<cmd2> ...]: abort if a command is not available
+    local c
+    for c in "$@"; do
+        command -v "$c" >/dev/null 2>&1 || abort 1 "required command not found: $c"
+    done
+}
+################# SHELL QUOTING #####################
+function shell_quote() { # <arg1> [<arg2> ...]: print the args as a shell command line (no newline)
+    local q
+    printf -v q '%q ' "$@"
+    printf '%s' "${q% }"
+}
+
+# What follows is an example of configuration and a demo: it runs only when
+# this file is executed directly, not when it is sourced by a script.
+if [[ "${BASH_SOURCE[0]}" == "$0" ]]; then
+
 #####################################################################
 ####################### USER CONFIGURATION VARIABLES ################
 #####################################################################
@@ -301,3 +319,5 @@ log_on_bad_level=abort
 log eeeee5 "XXXXXXXX this shall not be logged, but abort happens eeeee5"
 
 # abort 3 "now abort"
+
+fi # end of demo
