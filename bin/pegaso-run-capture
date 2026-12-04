@@ -22,18 +22,22 @@ usage() {
 pegaso-run-capture - run a command and save its stdout and stderr to files
 
 USAGE
-    pegaso-run-capture [-1|-2|-3] [-n|-no|-ne] [-q|-v] [-o TEMPLATE]
+    pegaso-run-capture [-1|-2|-3] [-n|-no|-ne] [-q|-qo|-qe]
+                       [-s|-v|-vv] [-m FILE] [-o TEMPLATE]
                        [--fifo-timeout SEC] [--] COMMAND [ARG...]
     pegaso-run-capture -h | --help
 
 DESCRIPTION
     Runs COMMAND with its arguments and saves its stdout and stderr to
-    files. Unless -q, they are also copied, as written by COMMAND (no
-    timestamps or OUT/ERR labels), to the stdout and stderr of
+    files. Unless -q, -qo, -qe, they are also copied, as written by
+    COMMAND (no timestamps or OUT/ERR labels), to the stdout and stderr of
     pegaso-run-capture: on the terminal, or wherever they are redirected
-    (pipe, file). So, without -q, the script can replace COMMAND in a
-    pipeline. Standard input is passed through to the command. The exit
-    status is the one of COMMAND (130 if interrupted with Ctrl-C).
+    (pipe, file). So the script can replace COMMAND in a pipeline. Its own
+    messages (list of files, errors, ...) go to stderr too, or to the
+    file given with -m: by default just the list of produced files (see
+    -s, -v, -vv).
+    Standard input is passed through to the command. The exit status is
+    the one of COMMAND (130 if interrupted with Ctrl-C).
 
 OPTIONS
     -1  One file (type "log") with both streams interleaved. It starts with
@@ -52,8 +56,8 @@ OPTIONS
 
     -ne, --null-err
         Discard stderr, as 2>/dev/null: it is neither shown nor saved. No
-        "err" file is produced and the log has no ERR lines. Unlike -q,
-        which only hides the output, the stream is lost.
+        "err" file is produced and the log has no ERR lines. Unlike -qe,
+        which only hides it, the stream is lost.
     -no, --null-out
         The same for stdout: not shown, no "out" file, no OUT lines.
     -n, --null
@@ -95,15 +99,37 @@ OPTIONS
         giving up (exit 2, COMMAND not started). 0 waits forever.
         Default: 30.
 
+    -qe, --quiet-err
+        Do not copy COMMAND's stderr to our stderr: it goes only to the
+        files, complete. Unlike -ne, nothing is lost: q changes what is
+        shown, n what is kept.
+    -qo, --quiet-out
+        The same for stdout.
     -q, --quiet
-        Do not copy the streams to our stdout and stderr: COMMAND's output
-        goes only to the files, complete. Only errors of pegaso-run-capture
-        itself are printed (not the list of files). Unlike -n, nothing is
-        lost: -q only changes what is shown, -n what is kept.
+        Both -qe and -qo. The messages of pegaso-run-capture itself are
+        not affected: see -s.
+
+    Messages of pegaso-run-capture itself, on stderr (or to -m FILE). By
+    default: errors, warnings (e.g. a FIFO reader that ended early) and
+    the list of produced files at the end.
+    -s, --silent
+        Only errors: nothing at all when everything goes well (e.g. from
+        cron; the exit status is still returned).
     -v, --verbose
-        Also print, on stderr, the command started with its PID, the files
-        and, at the end, exit status and duration.
-        By default only the list of produced files is printed at the end.
+        Also what is going on: files and template, what happens to each
+        stream, directory created, files overwritten, FIFO readers awaited,
+        PID at start, interruption or signal, exit status and duration.
+    -vv Also internal details, for debugging: tag values, the command line
+        actually run, processes started, temporary files.
+    When more than one of -s, -v, -vv is given, the last one counts.
+
+    -m, --messages FILE
+        Append the messages of pegaso-run-capture itself to FILE instead of
+        writing them on stderr, each with date and time. Our stderr then
+        carries only COMMAND's stderr. Which messages still depends on
+        -s, -v, -vv: e.g. -m runs.txt -v keeps in runs.txt a line per
+        start and per end, with PID, exit status, duration and files of
+        every run.
 
     -h, --help
         Show this help.
@@ -112,18 +138,22 @@ OPTIONS
     belong to COMMAND. Use -- if COMMAND itself starts with "-".
 
 COMBINING OPTIONS
-    The options act on three independent things, and can be combined:
+    The options act on four independent things, and can be combined:
     - which files: -1 the log, -2 the raw .out and .err, -3 all of them;
     - which streams are kept: by default both; -ne, -no, -n discard
       stderr, stdout or both. A discarded stream is gone everywhere: not
       shown, not in the raw file (which is not even created), not in the
       log;
-    - what is shown: by default the kept streams, copied as written, and
-      the list of files at the end; -q only errors of pegaso-run-capture;
-      -v also the PID at start and exit status and duration at the end.
+    - which kept streams are also shown: by default both, copied as
+      written; -qe, -qo, -q hide stderr, stdout or both;
+    - which messages of pegaso-run-capture itself are printed, and where:
+      -s, -v, -vv; by default the list of files at the end, on stderr;
+      -m FILE to have them in FILE instead.
     So -q and -n look the same on the terminal, but with -q the files have
-    the whole output, with -n they have none of it. A kept stream always
-    goes both to its destinations and, unless -q, to our stdout/stderr.
+    the whole output, with -n they have none of it. And -q does not
+    silence pegaso-run-capture: add -s for that. A
+    kept stream always goes to its destinations and, unless hidden, to
+    our stdout/stderr.
     Destinations are normally regular files, but an existing FIFO or
     device is written into instead (see PROCESSING THE OUTPUT): then the
     stream goes to the FIFO's reader and is saved only if the reader saves
@@ -132,26 +162,35 @@ COMBINING OPTIONS
         ln -s /dev/null make.out
         pegaso-run-capture -2 -o make make all
 
-    Examples with -1, -q, -n; the command writes "out" on stdout and
+    Examples with -1, -q, -n, -s; the command writes "out" on stdout and
     "err" on stderr:
         pegaso-run-capture -1 bash -c 'echo out; echo err >&2'
-            shows out and err as usual; log with both lines, timestamped
+            shows out, err and the file list; log with both lines,
+            timestamped
         pegaso-run-capture -1 -q bash -c 'echo out; echo err >&2'
-            shows nothing; the log is the same as above
+            shows only the file list; the log is the same as above
+        pegaso-run-capture -1 -qe bash -c 'echo out; echo err >&2'
+            shows out and the file list; the log is the same as above
         pegaso-run-capture -1 -n bash -c 'echo out; echo err >&2'
             shows only the file list; log with header and END only:
             when it ran, exit status, duration
-        pegaso-run-capture -1 -q -n bash -c 'echo out; echo err >&2'
-            shows nothing at all (e.g. from cron); the log as with -n.
-            With -o ~/log/%n-%T, one small log per run: a history of runs
-            and exit statuses. The exit status is still returned
+        pegaso-run-capture -1 -n -s bash -c 'echo out; echo err >&2'
+            shows nothing unless something goes wrong (e.g. from cron);
+            the log as with -n. With -o ~/log/%n-%T, one small log per
+            run: a history of runs and exit statuses. The exit status is
+            still returned
+        pegaso-run-capture -q -v -m runs.txt bash -c 'echo out; echo err >&2'
+            shows nothing; log with both lines; runs.txt gets, for each
+            run, date and time with PID and command, exit status and
+            duration, file list
         pegaso-run-capture -1 -no bash -c 'echo out; echo err >&2'
             out discarded; err shown and logged as an ERR line
-        pegaso-run-capture -1 -q -ne bash -c 'echo out; echo err >&2'
-            shows nothing; log with the OUT line only, err discarded
+        pegaso-run-capture -1 -q -ne -v bash -c 'echo out; echo err >&2'
+            shows PID, exit status, duration and the file list; log with
+            the OUT line only, err discarded
 
 PROCESSING THE OUTPUT
-    The streams pass through unchanged (without -q), so ordinary pipes and
+    The streams pass through unchanged (unless hidden), so ordinary pipes and
     redirections already work on what COMMAND writes:
         pegaso-run-capture -2 make 2> >(grep -i error > errors.txt) | less
 
@@ -215,11 +254,16 @@ log_source_format=
 [[ -t 2 ]] || log_color_mode=N
 log_level notif
 
-die() { log error "$PROG: $*"; exit 2; }
+# say LEVEL TEXT...: a message of this script, at LEVEL of utils2.lib.sh:
+# error and warn always, notif by default, info with -v, debug with -vv.
+say() { local level=$1; shift; log "$level" "$PROG: $*"; }
+die() { say error "$*"; exit 2; }
 
 # ---------------------------------------------------------------- options
 
-MODE_LOG=0 MODE_RAW=0 NULL_OUT=0 NULL_ERR=0 QUIET=0 VERBOSE=0
+MODE_LOG=0 MODE_RAW=0 NULL_OUT=0 NULL_ERR=0 QUIET_OUT=0 QUIET_ERR=0
+LOG_LEVEL=notif
+MESSAGES=''
 TEMPLATE='./%n.%p'
 FIFO_TIMEOUT=30
 
@@ -231,12 +275,23 @@ while [[ $# -gt 0 ]]; do
         -ne|--null-err) NULL_ERR=1 ;;
         -no|--null-out) NULL_OUT=1 ;;
         -n|--null) NULL_OUT=1 NULL_ERR=1 ;;
-        -q|--quiet) QUIET=1 ;;
+        -qe|--quiet-err) QUIET_ERR=1 ;;
+        -qo|--quiet-out) QUIET_OUT=1 ;;
+        -q|--quiet) QUIET_OUT=1 QUIET_ERR=1 ;;
+        -s|--silent) LOG_LEVEL=error ;;
+        -v|--verbose) LOG_LEVEL=info ;;
+        -vv) LOG_LEVEL=debug ;;
+        -m|--messages)
+            [[ $# -ge 2 && -n $2 ]] || die "$1 needs a FILE"
+            MESSAGES=$2
+            shift ;;
+        --messages=*)
+            MESSAGES=${1#--messages=}
+            [[ -n $MESSAGES ]] || die "--messages needs a FILE" ;;
         --fifo-timeout)
             [[ $# -ge 2 && $2 =~ ^[0-9]+$ ]] || die "$1 needs a number of seconds"
             FIFO_TIMEOUT=$2
             shift ;;
-        -v|--verbose) VERBOSE=1 ;;
         -o|--output)
             [[ $# -ge 2 && -n $2 ]] || die "$1 needs a TEMPLATE"
             TEMPLATE=$2
@@ -253,9 +308,20 @@ while [[ $# -gt 0 ]]; do
 done
 
 [[ $# -ge 1 ]] || die "no command given (see --help)"
-(( QUIET && VERBOSE )) && die "-q and -v are alternative"
-(( QUIET )) && log_level error
-(( VERBOSE )) && log_level info
+
+# Messages of the script: to stderr, or appended to FILE with -m (with date
+# and time, no colors). MSG_FD is passed to the launched process too.
+if [[ -n $MESSAGES ]]; then
+    { exec {MSG_FD}>>"$MESSAGES"; } 2>/dev/null || die "cannot write messages to $MESSAGES"
+    log_color_mode=N
+    log_timestamp_format='%F %T'
+else
+    exec {MSG_FD}>&2
+fi
+log_set_fd "$MSG_FD"
+log_level "$LOG_LEVEL"
+say debug "invocation: $(shell_quote "$0" "${ORIG_ARGS[@]}")"
+say debug "PEGASO_ROOT=$PEGASO_ROOT, messages to ${MESSAGES:-stderr}"
 (( MODE_LOG || MODE_RAW )) || MODE_LOG=1
 
 # Files to produce.
@@ -266,7 +332,18 @@ NFILES=$(( WANT_LOG + WANT_OUT + WANT_ERR ))
 (( NFILES > 0 )) || die "nothing to save: -2 with both streams discarded"
 if (( NFILES > 1 )) && [[ $TEMPLATE != *%t* ]]; then
     TEMPLATE+='.%t'
+    say debug "more than one file and no %t: template is now $TEMPLATE"
 fi
+
+# stream_fate NULL QUIET: what happens to a stream, for the messages.
+stream_fate() {
+    if (( $1 )); then echo discarded
+    elif (( $2 )); then echo "saved, hidden"
+    else echo "saved, shown"
+    fi
+}
+say info "files: $( (( WANT_LOG )) && printf 'log ')$( (( WANT_OUT )) && printf 'out ')$( (( WANT_ERR )) && printf 'err ')(template $TEMPLATE)"
+say info "stdout $(stream_fate "$NULL_OUT" "$QUIET_OUT"); stderr $(stream_fate "$NULL_ERR" "$QUIET_ERR")"
 
 # ---------------------------------------------------------------- template
 
@@ -329,7 +406,11 @@ esac
 [[ -n ${TEMPLATE##*/} ]] || die "template has no file name: $TEMPLATE"
 expand "$TEMPLATE" x >/dev/null || exit 2   # fails early on unknown tags
 DIR=$(expand "$DIR_TEMPLATE" x)
-mkdir -p -- "$DIR" || die "cannot create directory $DIR"
+say debug "tags: %n=$NAME %T=$TS %h=$HOST %u=$USERNAME; directory $DIR"
+[[ -d $DIR ]] || say info "creating directory $DIR"
+# Errors of the commands used here go through say, like all our messages.
+ERR_MSG=$(mkdir -p -- "$DIR" 2>&1) || die "cannot create directory $DIR: ${ERR_MSG##*: }"
+[[ -w $DIR ]] || die "cannot write in directory $DIR"
 
 # Regular files: the PID is known only once the command starts, so they are
 # created under temporary names in their final directory, opened here and
@@ -359,7 +440,8 @@ open_direct() {
         exec cat >&3
     )
     pid=$!
-    log info "$PROG: waiting for a reader on $path"
+    say debug "relay $pid opens $path"
+    say info "waiting for a reader on $path"
     until [[ -s $ready ]]; do
         kill -0 "$pid" 2>/dev/null || die "cannot open $path"
         if (( FIFO_TIMEOUT > 0 && waited >= FIFO_TIMEOUT * 10 )); then
@@ -369,6 +451,7 @@ open_direct() {
         sleep 0.1
         (( waited++ ))
     done
+    say debug "reader on $path after $(( waited / 10 )).$(( waited % 10 )) s"
     RELAYS+=("$pid $path")
 }
 
@@ -383,6 +466,7 @@ prepare() {
         if [[ -d $final ]]; then
             die "$final is a directory"
         elif [[ -e $final && ! -f $final ]]; then
+            say info "$final is not a regular file ($(stat -c %F -- "$final")): written into directly"
             open_direct "$final"
             printf -v "TMP_${type^^}" '%s' ''
             printf -v "DIRECT_${type^^}" '%s' "$final"
@@ -419,7 +503,8 @@ tag() {
 }
 
 # writer LABEL RAW_FD TERM_FD: read a stream, copy it to the raw file
-# (if RAW_FD), to the log with tags (if -1) and to TERM_FD (unless -q).
+# (if RAW_FD), to the log with tags (if -1) and to TERM_FD (our stdout or
+# stderr; /dev/null with -qo, -qe).
 # Ctrl-C is ignored here so the tail of the output is still saved. If one
 # output is a pipe whose reader has gone away (a FIFO reader that ended, the
 # terminal side of "| head"), tee goes on with the others.
@@ -427,7 +512,6 @@ writer() {
     local label=$1 raw_fd=$2 term_fd=$3 files=()
     trap '' INT
     [[ -n $raw_fd ]] && files+=("/dev/fd/$raw_fd")
-    (( QUIET )) && term_fd=$NULL_FD
     if (( WANT_LOG )); then
         tee --output-error=warn-nopipe -a -- "${files[@]}" >(tag "$label" >&"$LOG_FD") >&"$term_fd"
         wait $!
@@ -438,18 +522,23 @@ writer() {
 
 # A discarded stream goes straight to /dev/null, with no writer.
 exec {NULL_FD}>/dev/null {TERM_ERR}>&2
+SHOW_OUT=1 SHOW_ERR=$TERM_ERR
+(( QUIET_OUT )) && SHOW_OUT=$NULL_FD
+(( QUIET_ERR )) && SHOW_ERR=$NULL_FD
 WRITERS=()
 if (( NULL_OUT )); then
     exec {FD_OUT}>/dev/null
 else
-    exec {FD_OUT}> >(writer OUT "$RAWOUT_FD" 1)
+    exec {FD_OUT}> >(writer OUT "$RAWOUT_FD" "$SHOW_OUT")
     WRITERS+=($!)
+    say debug "stdout writer: pid $!"
 fi
 if (( NULL_ERR )); then
     exec {FD_ERR}>/dev/null
 else
-    exec {FD_ERR}> >(exec {FD_OUT}>&-; writer ERR "$RAWERR_FD" "$TERM_ERR")
+    exec {FD_ERR}> >(exec {FD_OUT}>&-; writer ERR "$RAWERR_FD" "$SHOW_ERR")
     WRITERS+=($!)
+    say debug "stderr writer: pid $!"
 fi
 
 # ---------------------------------------------------------------- launch
@@ -461,22 +550,28 @@ if command -v stdbuf >/dev/null 2>&1; then
         COMMAND=(sudo stdbuf -oL -eL "${COMMAND[@]:1}")
     elif [[ $1 != sudo ]]; then
         COMMAND=(stdbuf -oL -eL "${COMMAND[@]}")
+    else
+        say info "sudo with options: stdbuf not inserted, output may come in blocks"
     fi
+else
+    say warn "stdbuf not found: output may come in blocks, OUT/ERR order less accurate"
 fi
+say debug "command line run: $(shell_quote "${COMMAND[@]}")"
 
 INTERRUPTED=0
-trap 'INTERRUPTED=1' INT
+trap 'INTERRUPTED=1; say info "interrupted: saving what COMMAND has written so far"' INT
 
 # Runs in the launched process: it learns its PID, renames the files, writes
 # the log header and then becomes COMMAND (same PID, through exec). Its
-# messages go to the real stderr, not to the captured one.
+# messages go where ours go (MSG_FD), not to the captured stderr.
 (
     trap - INT EXIT
-    log_set_fd "$TERM_ERR"
+    log_set_fd "$MSG_FD"
     CPID=$BASHPID
     stat=$(< "/proc/$CPID/stat") && stat=${stat##*) } && read -r _ _ CPGID _ <<< "$stat" \
         || CPGID=$(ps -o pgid= -p "$CPID" | tr -d ' ')
     printf '%s %s\n' "$CPID" "$CPGID" >> "$INFO"
+    say debug "launched process: pid $CPID, pgid $CPGID"
 
     rename() {   # TMP DIRECT TYPE
         local f
@@ -485,11 +580,16 @@ trap 'INTERRUPTED=1' INT
             return
         fi
         f=$(expand "$TEMPLATE" "$3")
+        [[ -f $f ]] && say info "overwriting $f"
         if [[ -e $f && ! -f $f ]]; then
-            log error "$PROG: $f exists and is not a regular file: to write into a FIFO the template cannot contain %p or %g"
+            say error "$f exists and is not a regular file: to write into a FIFO the template cannot contain %p or %g"
             exit 125
         fi
-        mv -f -- "$1" "$f" || exit 125
+        if ! msg=$(mv -f -- "$1" "$f" 2>&1); then
+            say error "cannot create $f: ${msg##*: }"
+            exit 125
+        fi
+        say debug "renamed $1 -> $f"
         printf '%s\n' "$f" >> "$INFO"
     }
     (( WANT_LOG )) && rename "$TMP_LOG" "$DIRECT_LOG" log
@@ -514,24 +614,30 @@ trap 'INTERRUPTED=1' INT
             echo "#             read: the OUT/ERR order is approximate. Last line: \"# END\" with exit"
             echo "#             status and duration (missing if $PROG was killed)."
         ) >&"$LOG_FD"
+        say debug "log header written"
     fi
-    log info "$PROG: started pid $CPID: $(shell_quote "$@")"
+    say info "started pid $CPID: $(shell_quote "$@")"
 
     # COMMAND gets only stdin, stdout and stderr.
-    for fd in "$LOG_FD" "$RAWOUT_FD" "$RAWERR_FD" "$FD_OUT" "$FD_ERR" "$TERM_ERR" "$NULL_FD"; do
+    for fd in "$LOG_FD" "$RAWOUT_FD" "$RAWERR_FD" "$FD_OUT" "$FD_ERR" "$TERM_ERR" "$NULL_FD" "$MSG_FD"; do
         [[ -n $fd ]] && exec {fd}>&-
     done
     exec "${COMMAND[@]}"
 ) >&"$FD_OUT" 2>&"$FD_ERR"
 STATUS=$?
 
+say debug "COMMAND ended with status $STATUS; waiting for the writers"
 exec {FD_OUT}>&- {FD_ERR}>&-
 (( ${#WRITERS[@]} )) && wait "${WRITERS[@]}"
 
 FILES=()
 mapfile -t -s 1 FILES < "$INFO"
 (( STATUS == 125 && ${#FILES[@]} < NFILES )) && die "cannot rename the output files"
-(( INTERRUPTED )) && STATUS=130
+if (( INTERRUPTED )); then
+    STATUS=130
+elif (( STATUS > 128 && STATUS < 160 )); then
+    say info "COMMAND killed by signal $(( STATUS - 128 )) (SIG$(kill -l $(( STATUS - 128 )) 2>/dev/null))"
+fi
 
 END=${EPOCHREALTIME/,/.}
 s=${LAUNCH_TS%.*} us=${LAUNCH_TS#*.} e=${END%.*} eu=${END#*.}
@@ -547,10 +653,14 @@ for fd in "$LOG_FD" "$RAWOUT_FD" "$RAWERR_FD"; do
     [[ -n $fd ]] && exec {fd}>&-
 done
 for r in "${RELAYS[@]}"; do
-    wait "${r%% *}" || log warn "$PROG: the reader of ${r#* } ended early: what followed was not delivered to it"
+    if wait "${r%% *}"; then
+        say debug "relay ${r%% *} done: ${r#* } got everything"
+    else
+        say warn "the reader of ${r#* } ended early: what followed was not delivered to it"
+    fi
 done
 
-log info "$PROG: $END_INFO"
-log notif "$PROG: files produced: ${FILES[*]}"
+say info "$END_INFO"
+say notif "files produced: ${FILES[*]}"
 
 exit "$STATUS"
