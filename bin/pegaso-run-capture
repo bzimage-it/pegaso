@@ -89,11 +89,23 @@ OPTIONS
         keep the ones above.
         Time tags can be used in the directory too (logs/%Y/%m/...); %p and
         %g only in the file name.
-        If more than one file is produced and TEMPLATE has no %t, ".%t" is
-        appended; with a single file nothing is appended. Existing regular
-        files with the same name are overwritten, unless -a or -k; FIFOs
-        and devices are written into (see PROCESSING THE OUTPUT).
-        Default: ./%n.%p
+        Default: ./%n.%p.%t, so without -o the type is always the
+        extension (.log, .out, .err).
+        File names, and the asymmetry between the default and -o:
+            -1                  ./make.12345.log  (default template)
+            -1 -o x             x                 (used as is)
+            -3 -o x             x.log, x.out, x.err
+            -1 -o x.%t          x.log
+        A TEMPLATE given with -o is the user's choice and is used as is
+        when only one file is produced, so it can name a device or a FIFO
+        (-1 -o /dev/tty, -1 -o pipe). When more than one file is produced
+        and it has no %t, ".%t" is appended, or the files would have the
+        same name. So the same -o x gives "x" with -1 and "x.log" with -3:
+        put %t in TEMPLATE to get the same names whatever files are
+        produced.
+        Existing regular files with the same name are overwritten, unless
+        -a or -k; FIFOs and devices are written into (see PROCESSING THE
+        OUTPUT).
 
     --fifo-timeout SEC
         How long to wait for a reader to open a FIFO destination before
@@ -181,30 +193,33 @@ COMBINING OPTIONS
     Examples with -1, -q, -n, -s; the command writes "out" on stdout and
     "err" on stderr:
         pegaso-run-capture -1 bash -c 'echo out; echo err >&2'
-            shows out, err and the file list; log with both lines,
-            timestamped
+            shows the start line, out, err, the file names and the end
+            line (exit status, duration); log with both lines, timestamped
         pegaso-run-capture -1 -q bash -c 'echo out; echo err >&2'
-            shows only the file list; the log is the same as above
+            shows only the start line, the file names and the end line;
+            the log is the same as above
         pegaso-run-capture -1 -qe bash -c 'echo out; echo err >&2'
-            shows out and the file list; the log is the same as above
+            shows the start line, out, the file names and the end line;
+            the log is the same as above
         pegaso-run-capture -1 -n bash -c 'echo out; echo err >&2'
-            shows only the file list; log with header and END only:
-            when it ran, exit status, duration
+            shows only the start line, the file names and the end line;
+            log with header and END only: when it ran, exit status, duration
         pegaso-run-capture -1 -n -s bash -c 'echo out; echo err >&2'
             shows nothing unless something goes wrong (e.g. from cron);
             the log as with -n. With -o ~/log/%n-%T, one small log per
             run: a history of runs and exit statuses. The exit status is
             still returned
-        pegaso-run-capture -q -v -am -m runs.txt \
+        pegaso-run-capture -q -am -m runs.txt \
                            bash -c 'echo out; echo err >&2'
             shows nothing; log with both lines; runs.txt gets, for each
-            run, date and time with PID and command, exit status and
-            duration, file list
+            run, date and time with the start line (PID, directory,
+            command), the file names and the end line (exit status,
+            duration). Add -v for more details
         pegaso-run-capture -1 -no bash -c 'echo out; echo err >&2'
             out discarded; err shown and logged as an ERR line
         pegaso-run-capture -1 -q -ne -v bash -c 'echo out; echo err >&2'
-            shows PID, exit status, duration and the file list; log with
-            the OUT line only, err discarded
+            shows the start line, the file names, the end line and some
+            more details; log with the OUT line only, err discarded
 
 PROCESSING THE OUTPUT
     The streams pass through unchanged (unless hidden), so ordinary pipes and
@@ -238,17 +253,17 @@ PROCESSING THE OUTPUT
 
 EXAMPLES
     pegaso-run-capture make all
-        -> ./make.12345
+        -> ./make.12345.log
     pegaso-run-capture -2 -o logs/%n-%T rsync -a src/ dst/
         -> logs/rsync-20261204-101500.out, logs/rsync-20261204-101500.err
     pegaso-run-capture -o logs/%Y/%m/%n-%d_%H%M rsync -a src/ dst/
         -> logs/2026/12/rsync-04_1015 (directories made as needed)
     pegaso-run-capture -2 -ne find / -name '*.conf'
-        -> ./find.12345 (stdout only, errors discarded)
+        -> ./find.12345.out (stdout only, errors discarded)
     pegaso-run-capture -3 -o '%n.%p.%t' sudo apt upgrade
         -> ./apt.12345.log, ./apt.12345.out, ./apt.12345.err
     pegaso-run-capture ./run-tests.sh | grep -c PASS
-        -> ./run-tests.sh.12345 (complete log), while grep counts the
+        -> ./run-tests.sh.12345.log (complete log), while grep counts the
            PASS lines on the stdout that passes through
     mkfifo dump.out
     gzip < dump.out > dump.out.gz &
@@ -308,7 +323,7 @@ on_existing() {
         EXISTING[$t]=$action
     done
 }
-TEMPLATE='./%n.%p'
+TEMPLATE='./%n.%p.%t'
 FIFO_TIMEOUT=30
 
 while [[ $# -gt 0 ]]; do
@@ -475,7 +490,9 @@ say debug "tags: %n=$NAME %T=$TS %h=$HOST %u=$USERNAME; directory $DIR"
 [[ -d $DIR ]] || say info "creating directory $DIR"
 # Errors of the commands used here go through say, like all our messages.
 ERR_MSG=$(mkdir -p -- "$DIR" 2>&1) || die "cannot create directory $DIR: ${ERR_MSG##*: }"
-[[ -w $DIR ]] || die "cannot write in directory $DIR"
+# DIR must be writable only to create files (checked in newtmp), not to
+# write into an existing device, FIFO or file opened for append, e.g.
+# -1 -o /dev/tty.
 
 # Regular files: the PID is known only once the command starts, so they are
 # created under temporary names in their final directory, opened here and
@@ -559,7 +576,8 @@ prepare() {
 # mktemp creates files with mode 600: give them the usual umask permissions.
 FILE_MODE=$(printf '%o' $(( 0666 & ~8#$(umask) )))
 newtmp() {   # -> WRAP_MKTEMP
-    wrap_mktemp -- "$DIR/.$PROG.XXXXXX" || die "cannot create files in $DIR"
+    [[ -w $DIR ]] || die "cannot write in directory $DIR"
+    wrap_mktemp -- "$DIR/.$PROG.XXXXXX" 2>/dev/null || die "cannot create files in $DIR"
     chmod "$FILE_MODE" -- "$WRAP_MKTEMP"
 }
 TMP_LOG='' TMP_OUT='' TMP_ERR='' DIRECT_LOG='' DIRECT_OUT='' DIRECT_ERR=''
@@ -726,7 +744,7 @@ trap 'INTERRUPTED=1; say info "interrupted: saving what COMMAND has written so f
         ) >&"$LOG_FD"
         say debug "log header written"
     fi
-    say info "started pid $CPID: $(shell_quote "$@")"
+    say notif "start pid $CPID in $PWD: $(shell_quote "$@")"
 
     # COMMAND gets only stdin, stdout and stderr.
     for fd in "$LOG_FD" "$RAWOUT_FD" "$RAWERR_FD" "$FD_OUT" "$FD_ERR" "$TERM_ERR" "$NULL_FD" "$MSG_FD"; do
@@ -742,6 +760,7 @@ exec {FD_OUT}>&- {FD_ERR}>&-
 
 FILES=()
 mapfile -t -s 1 FILES < "$INFO"
+read -r CPID CPGID < "$INFO"   # first line, written by the launched process
 # 125 from the launched process before COMMAND: the reason is already said.
 if (( STATUS == 125 && ${#FILES[@]} < NFILES )); then
     say debug "output files not created: COMMAND not run"
@@ -783,7 +802,10 @@ while IFS=$'\t' read -r tmp f; do
     fi
 done < "$CONCAT"
 
-say info "$END_INFO"
-say notif "files produced: ${FILES[*]}"
+(( ${#FILES[@]} )) || say notif "no file produced"
+for f in "${FILES[@]}"; do
+    say notif "file produced: $f"
+done
+say notif "end pid $CPID: $END_INFO"
 
 exit "$STATUS"
